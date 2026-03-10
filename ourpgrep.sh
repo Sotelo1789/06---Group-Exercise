@@ -27,7 +27,9 @@ fi
 # $USER may be unset in some environments; fall back to whoami.
 # ---------------------------------------------------------------------------
 
-CURRENT_USER="${USER:-$(whoami)}"
+#CURRENT_USER="${USER:-$(whoami)}"
+CURRENT_USER=$(ps aux | awk 'NR==2 {print $1}')
+
 
 # ---------------------------------------------------------------------------
 # Create a temporary file; ensure cleanup on exit via trap

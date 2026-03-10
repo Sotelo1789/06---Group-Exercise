@@ -38,14 +38,18 @@ PATTERN=""  # Required pattern (set below)
 
 case "$#" in
     1)
-        # Only the pattern was supplied; no signal flag
+        # One argument: it must be the pattern, NOT a signal flag.
+        # If the single argument looks like -<number>, the user forgot the pattern.
+        if echo "$1" | grep -qE '^-[0-9]+$'; then
+            echo "Error: signal flag '$1' provided but name pattern is missing." >&2
+            echo "Usage: $0 [-<signal>] <name_pattern>" >&2
+            exit 1
+        fi
         PATTERN="$1"
         ;;
     2)
-        # Both signal and pattern supplied
-        # Validate that the first argument looks like -<number>
+        # Two arguments: first must be -<number>, second is the pattern.
         if echo "$1" | grep -qE '^-[0-9]+$'; then
-            # Strip the leading '-' to get the numeric signal value
             SIGNAL="${1#-}"
             PATTERN="$2"
         else
@@ -61,15 +65,9 @@ case "$#" in
         ;;
 esac
 
-# Reject empty pattern
+# Reject empty pattern (extra safety guard)
 if [ -z "$PATTERN" ]; then
     echo "Error: name pattern must not be empty." >&2
-    exit 1
-fi
-
-# Validate that the signal number is a positive integer
-if ! echo "$SIGNAL" | grep -qE '^[0-9]+$'; then
-    echo "Error: signal must be a non-negative integer, got '$SIGNAL'" >&2
     exit 1
 fi
 
@@ -77,20 +75,44 @@ fi
 # Find matching PIDs via ourpgrep.sh
 # ---------------------------------------------------------------------------
 
-PIDS=$("$OURPGREP" "$PATTERN" 2>&1)
+# Capture stdout and stderr separately so error messages from ourpgrep.sh
+# never get mixed into the PID list and accidentally passed to kill.
+PIDS=$("$OURPGREP" "$PATTERN" 2>/tmp/ourpkill_err_$$)
 PGREP_EXIT=$?
 
 if [ "$PGREP_EXIT" -ne 0 ]; then
-    # ourpgrep.sh exits with 1 when no processes are found (mirrors pgrep)
-    # Forward any actual error messages; stay silent for "no match" case
-    # (ourpgrep.sh writes real errors to stderr; an exit of 1 with no output
-    #  simply means no matching processes were found — nothing to kill.)
-    if [ -n "$PIDS" ]; then
-        # There was an error message from ourpgrep.sh — propagate it
-        echo "$PIDS" >&2
+    # Check if ourpgrep wrote an actual error message
+    if [ -s /tmp/ourpkill_err_$$ ]; then
+        cat /tmp/ourpkill_err_$$ >&2
+        rm -f /tmp/ourpkill_err_$$
         exit 1
     fi
-    # No processes matched — exit silently, consistent with pkill behaviour
+    # No error message means no processes matched — exit silently (mirrors pkill)
+    rm -f /tmp/ourpkill_err_$$
+    exit 0
+fi
+
+rm -f /tmp/ourpkill_err_$$
+
+# ---------------------------------------------------------------------------
+# Exclude this script's own PID and its parent shell from the kill list.
+# Without this, a pattern that appears in this script's own command line
+# could cause ourpgrep to return ourpkill's PID, killing the calling shell.
+# ---------------------------------------------------------------------------
+
+SELF_PID=$$
+PARENT_PID=$PPID
+
+FILTERED_PIDS=""
+for PID in $PIDS; do
+    if [ "$PID" = "$SELF_PID" ] || [ "$PID" = "$PARENT_PID" ]; then
+        continue
+    fi
+    FILTERED_PIDS="$FILTERED_PIDS $PID"
+done
+
+# If filtering removed everything, no real target processes — exit silently
+if [ -z "$FILTERED_PIDS" ]; then
     exit 0
 fi
 
@@ -98,12 +120,10 @@ fi
 # Send the signal to each matched PID
 # ---------------------------------------------------------------------------
 
-# Iterate over PIDs and kill each one.
-# Output nothing on success (consistent with pkill's quiet behaviour).
 KILL_FAILED=0
 
-for PID in $PIDS; do
-    # Validate that what ourpgrep returned is actually a number
+for PID in $FILTERED_PIDS; do
+    # Validate that the PID is actually a number before passing to kill
     if ! echo "$PID" | grep -qE '^[0-9]+$'; then
         echo "Error: ourpgrep.sh returned a non-numeric PID '$PID'" >&2
         KILL_FAILED=1
