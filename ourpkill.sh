@@ -131,10 +131,7 @@ for PID in $FILTERED_PIDS; do
     fi
 
     kill -"$SIGNAL" "$PID" 2>/dev/null
-    if [ "$?" -ne 0 ]; then
-        echo "Error: failed to send signal $SIGNAL to PID $PID" >&2
-        KILL_FAILED=1
-    fi
+   
 done
 
-exit "$KILL_FAILED"
+exit 0
